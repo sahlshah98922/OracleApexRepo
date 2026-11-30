@@ -1,3 +1,4 @@
+
 trigger:
   - master
 
@@ -7,271 +8,81 @@ pool:
 variables:
   - group: APEX-DESTINATION
 
-stages:
-
-# ==========================================
-# CI STAGE
-# ==========================================
-- stage: CI
-  displayName: APEX Continuous Integration
-
-  jobs:
-  - job: Build
-    displayName: Validate and Publish APEX Export
-
-    steps:
-    - checkout: self
-      displayName: Checkout GitHub Repository
-
-    - powershell: |
-        $folder = "$(Build.SourcesDirectory)/oracle-apex-devsecops/applications"
-
-        if (!(Test-Path $folder)) {
-            throw "Applications folder not found: $folder"
-        }
-
-        $files = Get-ChildItem -Path $folder -Recurse -Filter "f*.sql" -File
-
-        if (!$files) {
-            throw "No APEX export files found."
-        }
-
-        foreach ($file in $files) {
-            if ($file.Length -eq 0) {
-                throw "Empty APEX export: $($file.FullName)"
-            }
-
-            if ($file.Name -notmatch '^f\d+\.sql$') {
-                throw "Invalid APEX export filename: $($file.Name)"
-            }
-
-            Write-Host "Validated: $($file.Name)"
-        }
-
-        Write-Host "Total APEX exports: $($files.Count)"
-
-      displayName: Validate APEX Exports
-
-    - task: PublishBuildArtifacts@1
-      displayName: Publish APEX Export Artifact
-      inputs:
-        PathtoPublish: '$(Build.SourcesDirectory)/oracle-apex-devsecops/applications'
-        ArtifactName: 'APEX-Application'
-        publishLocation: Container
-
-
-# ==========================================
-# CD STAGE
-# ==========================================
-- stage: CD
-  displayName: APEX Continuous Deployment
-  dependsOn: CI
-
-  jobs:
-  - job: Deploy
-    displayName: Import APEX Applications
-
-    steps:
-
-    # Download CI Artifact
-    - task: DownloadBuildArtifacts@0
-      displayName: Download APEX Artifact
-      inputs:
-        buildType: current
-        downloadType: single
-        artifactName: APEX-Application
-        downloadPath: '$(Pipeline.Workspace)'
-
-
-    # ======================================
-    # ORDS API AUTHENTICATION TEST
-    # ======================================
-    - powershell: |
-
-        $ErrorActionPreference = "Stop"
-
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
-        $baseUrl = $env:APEX_HOME_URL.TrimEnd('/')
-        $workspace = [uri]::EscapeDataString($env:APEX_WORKSPACE)
-
-        $url = "$baseUrl/apexprod_ws/_/db-api/stable/apex/workspaces/$workspace/applications/"
-
-        $pair = "$($env:APEX_USERNAME):$($env:APEX_PASSWORD)"
-
-        $encoded = [Convert]::ToBase64String(
-            [Text.Encoding]::UTF8.GetBytes($pair)
-        )
-
-        $headers = @{
-            Authorization = "Basic $encoded"
-            Accept = "application/json"
-        }
-
-        Write-Host "Testing ORDS Database API authentication..."
-
-        try {
-
-            $result = Invoke-WebRequest `
-                -Uri $url `
-                -Method GET `
-                -Headers $headers `
-                -UseBasicParsing `
-                -ErrorAction Stop
-
-            Write-Host "HTTP Status: $([int]$result.StatusCode)"
-            Write-Host "ORDS API authentication successful."
-
-        }
-        catch {
-
-            if ($_.Exception.Response) {
-                Write-Host "HTTP Status: $([int]$_.Exception.Response.StatusCode)"
-            }
-
-            Write-Host "ORDS authentication failed."
-            throw
-        }
-
-      displayName: Test ORDS API Authentication
-
-      env:
-        APEX_HOME_URL: $(APEX_HOME_URL)
-        APEX_USERNAME: $(APEX_USERNAME)
-        APEX_PASSWORD: $(APEX_PASSWORD)
-        APEX_WORKSPACE: $(APEX_WORKSPACE)
-
-
-    # ======================================
-    # DEPLOY APEX APPLICATIONS
-    # ======================================
-    - powershell: |
-
-        $ErrorActionPreference = "Stop"
-
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
-        $baseUrl = $env:APEX_HOME_URL.TrimEnd('/')
-        $workspace = [uri]::EscapeDataString($env:APEX_WORKSPACE)
-
-        $username = $env:APEX_USERNAME
-        $password = $env:APEX_PASSWORD
-
-        $artifactPath = "$(Pipeline.Workspace)\APEX-Application"
-
-        Write-Host "======================================"
-        Write-Host "Starting APEX Application Deployment"
-        Write-Host "======================================"
-
-        if (!(Test-Path $artifactPath)) {
-            throw "APEX artifact not found: $artifactPath"
-        }
-
-        $files = @(
-            Get-ChildItem -Path $artifactPath -Recurse -File |
-            Where-Object { $_.Name -match '^f\d+\.sql$' } |
-            Sort-Object Name
-        )
-
-        if ($files.Count -eq 0) {
-            throw "No APEX application exports found."
-        }
-
-        $pair = "$username`:$password"
-
-        $encoded = [Convert]::ToBase64String(
-            [System.Text.Encoding]::UTF8.GetBytes($pair)
-        )
-
-        $headers = @{
-            Authorization = "Basic $encoded"
-            Accept = "application/json"
-        }
-
-        $deployedApps = 0
-
-        foreach ($file in $files) {
-
-            if ($file.Name -notmatch '^f(\d+)\.sql$') {
-                throw "Invalid export filename: $($file.Name)"
-            }
-
-            $appId = $Matches[1]
-
-            $apiUrl = "$baseUrl/apexprod_ws/_/db-api/stable/apex/workspaces/$workspace/applications/$appId"
-
-            Write-Host ""
-            Write-Host "--------------------------------------"
-            Write-Host "Deploying Application ID: $appId"
-            Write-Host "Source file: $($file.Name)"
-            Write-Host "--------------------------------------"
-
-            try {
-
-                $response = Invoke-WebRequest `
-                    -Uri $apiUrl `
-                    -Method PUT `
-                    -Headers $headers `
-                    -ContentType "application/sql" `
-                    -InFile $file.FullName `
-                    -UseBasicParsing `
-                    -ErrorAction Stop
-
-                $status = [int]$response.StatusCode
-
-                if ($status -lt 200 -or $status -ge 300) {
-                    throw "Unexpected HTTP status: $status"
-                }
-
-                Write-Host "Application ID: $appId"
-                Write-Host "HTTP Status: $status"
-                Write-Host "Deployment successful."
-
-                $deployedApps++
-
-            }
-            catch {
-
-                Write-Host "Deployment failed for Application ID: $appId"
-
-                if ($_.Exception.Response) {
-
-                    $httpResponse = $_.Exception.Response
-
-                    Write-Host "HTTP Status: $([int]$httpResponse.StatusCode)"
-
-                    try {
-                        $reader = New-Object System.IO.StreamReader(
-                            $httpResponse.GetResponseStream()
-                        )
-
-                        $errorBody = $reader.ReadToEnd()
-                        $reader.Close()
-
-                        Write-Host "Oracle API Error:"
-                        Write-Host $errorBody
-                    }
-                    catch {
-                        Write-Host "Could not read Oracle error response."
-                    }
-                }
-
-                Write-Host $_.Exception.Message
-                throw
+steps:
+- checkout: self
+  clean: true
+  displayName: Checkout GitHub Repository
+
+- powershell: |
+
+    $ErrorActionPreference = "Stop"
+
+    [Net.ServicePointManager]::SecurityProtocol = `
+        [Net.SecurityProtocolType]::Tls12
+
+    $appId = $env:APEX_APP_ID
+    $workspace = $env:APEX_WORKSPACE
+    $schemaAlias = $env:APEX_SCHEMA_ALIAS
+
+    $filePath = "$(Build.SourcesDirectory)\oracle-apex-devsecops\applications\app_$appId\f$appId.sql"
+
+    if (!(Test-Path $filePath)) {
+        throw "APEX export file not found: $filePath"
+    }
+
+    $baseUrl = $env:APEX_HOME_URL.TrimEnd('/')
+    $url = "$baseUrl/$schemaAlias/_/db-api/stable/apex/workspaces/$workspace/applications/$appId"
+
+    $pair = "$($env:APEX_USERNAME):$($env:APEX_PASSWORD)"
+
+    $encoded = [Convert]::ToBase64String(
+        [Text.Encoding]::UTF8.GetBytes($pair)
+    )
+
+    $headers = @{
+        Authorization = "Basic $encoded"
+        Accept = "application/json"
+    }
+
+    Write-Host "Deploying Application ID: $appId"
+    Write-Host "Destination Workspace: $workspace"
+
+    try {
+        $response = Invoke-WebRequest `
+            -Uri $url `
+            -Method PUT `
+            -Headers $headers `
+            -ContentType "application/sql" `
+            -InFile $filePath `
+            -UseBasicParsing `
+            -ErrorAction Stop
+
+        Write-Host "HTTP Status: $([int]$response.StatusCode)"
+        Write-Host "Application deployed successfully."
+        Write-Host $response.Content
+    }
+    catch {
+        Write-Host "Deployment failed."
+
+        if ($_.Exception.Response) {
+            Write-Host "HTTP Status: $([int]$_.Exception.Response.StatusCode)"
+
+            $stream = $_.Exception.Response.GetResponseStream()
+            if ($stream) {
+                $reader = New-Object System.IO.StreamReader($stream)
+                Write-Host $reader.ReadToEnd()
+                $reader.Close()
             }
         }
 
-        Write-Host ""
-        Write-Host "======================================"
-        Write-Host "APEX DEPLOYMENT SUMMARY"
-        Write-Host "======================================"
-        Write-Host "Total Applications Deployed: $deployedApps"
-        Write-Host "Deployment completed successfully."
+        throw
+    }
 
-      displayName: Deploy APEX Applications
-
-      env:
-        APEX_HOME_URL: $(APEX_HOME_URL)
-        APEX_USERNAME: $(APEX_USERNAME)
-        APEX_PASSWORD: $(APEX_PASSWORD)
-        APEX_WORKSPACE: $(APEX_WORKSPACE)
+  displayName: Deploy APEX Application
+  env:
+    APEX_HOME_URL: $(APEX_HOME_URL)
+    APEX_USERNAME: $(APEX_USERNAME)
+    APEX_PASSWORD: $(APEX_PASSWORD)
+    APEX_WORKSPACE: $(APEX_WORKSPACE)
+    APEX_APP_ID: $(APEX_APP_ID)
+    APEX_SCHEMA_ALIAS: $(APEX_SCHEMA_ALIAS)
