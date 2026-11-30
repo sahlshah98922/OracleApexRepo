@@ -75,30 +75,70 @@ stages:
 
     
     - powershell: |
-        $url = "$(APEX_HOME_URL)".TrimEnd('/') + "/"
+        $ErrorActionPreference = "Stop"
 
-        Write-Host "Testing Oracle APEX server connectivity..."
-        Write-Host "Target: $url"
+        $baseUrl = $env:APEX_HOME_URL.TrimEnd('/')
+        $workspace = [uri]::EscapeDataString($env:APEX_WORKSPACE)
+        $username = $env:APEX_USERNAME
+        $password = $env:APEX_PASSWORD
 
-        try {
-            $response = Invoke-WebRequest `
-                -Uri $url `
-                -Method GET `
-                -UseBasicParsing `
-                -ErrorAction Stop
+        $artifactPath = "$(Pipeline.Workspace)\APEX-Application"
 
-            Write-Host "HTTP Status: $([int]$response.StatusCode)"
-            Write-Host "Server is reachable."
+        if (!(Test-Path $artifactPath)) {
+            throw "APEX artifact not found: $artifactPath"
         }
-        catch {
-            Write-Host "Connectivity test result:"
-            Write-Host $_.Exception.Message
 
-            if ($_.Exception.Response) {
-                Write-Host "HTTP Status: $([int]$_.Exception.Response.StatusCode)"
+        $files = Get-ChildItem -Path $artifactPath -Recurse -File |
+            Where-Object { $_.Name -match '^f\d+\.sql$' }
+
+        if (!$files) {
+            throw "No APEX application export files found."
+        }
+
+        $pair = "$username`:$password"
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($pair)
+        $encoded = [Convert]::ToBase64String($bytes)
+
+        $headers = @{
+            Authorization = "Basic $encoded"
+        }
+
+        foreach ($file in $files) {
+
+            if ($file.Name -notmatch '^f(\d+)\.sql$') {
+                continue
             }
 
-            throw
-        }
-      displayName: Test Oracle APEX Connectivity
+            $appId = $Matches[1]
 
+            $apiUrl = "$baseUrl/_/db-api/stable/apex/workspaces/$workspace/applications/$appId"
+
+            Write-Host "Deploying Application ID: $appId"
+            Write-Host "Source file: $($file.Name)"
+
+            try {
+                $response = Invoke-WebRequest `
+                    -Uri $apiUrl `
+                    -Method PUT `
+                    -Headers $headers `
+                    -ContentType "application/sql" `
+                    -InFile $file.FullName `
+                    -UseBasicParsing `
+                    -ErrorAction Stop
+
+                Write-Host "Application $appId deployed. HTTP Status: $([int]$response.StatusCode)"
+            }
+            catch {
+                Write-Host "Deployment failed for Application ID: $appId"
+                Write-Host $_.Exception.Message
+                throw
+            }
+        }
+
+        Write-Host "All APEX application deployments completed."
+      displayName: Deploy APEX Applications
+      env:
+        APEX_HOME_URL: $(APEX_HOME_URL)
+        APEX_USERNAME: $(APEX_USERNAME)
+        APEX_PASSWORD: $(APEX_PASSWORD)
+        APEX_WORKSPACE: $(APEX_WORKSPACE)
