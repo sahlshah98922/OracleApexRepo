@@ -111,8 +111,8 @@ stages:
 
             $appId = $Matches[1]
 
-            $apiUrl = "$baseUrl/_/db-api/stable/apex/workspaces/$workspace/applications/$appId"
-
+            $apiUrl = "$baseUrl/apexprod_ws/_/db-api/stable/apex/workspaces/$workspace/applications/$appId"
+            
             Write-Host "Deploying Application ID: $appId"
             Write-Host "Source file: $($file.Name)"
 
