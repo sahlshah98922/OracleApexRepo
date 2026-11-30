@@ -77,6 +77,9 @@ stages:
     - powershell: |
         $ErrorActionPreference = "Stop"
 
+        # Force TLS 1.2 for Oracle ADB HTTPS connection
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
         $baseUrl = $env:APEX_HOME_URL.TrimEnd('/')
         $workspace = [uri]::EscapeDataString($env:APEX_WORKSPACE)
         $username = $env:APEX_USERNAME
