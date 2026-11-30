@@ -75,73 +75,44 @@ stages:
 
     
     - powershell: |
-        $ErrorActionPreference = "Stop"
-
-        # Force TLS 1.2 for Oracle ADB HTTPS connection
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
         $baseUrl = $env:APEX_HOME_URL.TrimEnd('/')
-        $workspace = [uri]::EscapeDataString($env:APEX_WORKSPACE)
-        $username = $env:APEX_USERNAME
-        $password = $env:APEX_PASSWORD
+        $url = "$baseUrl/apexprod_ws/_/db-api/stable/apex/workspaces/APEXPROD_WS/applications/"
 
-        $artifactPath = "$(Pipeline.Workspace)\APEX-Application"
-
-        if (!(Test-Path $artifactPath)) {
-            throw "APEX artifact not found: $artifactPath"
-        }
-
-        $files = Get-ChildItem -Path $artifactPath -Recurse -File |
-            Where-Object { $_.Name -match '^f\d+\.sql$' }
-
-        if (!$files) {
-            throw "No APEX application export files found."
-        }
-
-        $pair = "$username`:$password"
-        $bytes = [System.Text.Encoding]::UTF8.GetBytes($pair)
-        $encoded = [Convert]::ToBase64String($bytes)
+        $pair = "$($env:APEX_USERNAME):$($env:APEX_PASSWORD)"
+        $encoded = [Convert]::ToBase64String(
+            [Text.Encoding]::UTF8.GetBytes($pair)
+        )
 
         $headers = @{
             Authorization = "Basic $encoded"
+            Accept = "application/json"
         }
 
-        foreach ($file in $files) {
+        Write-Host "Testing ORDS Database API authentication..."
 
-            if ($file.Name -notmatch '^f(\d+)\.sql$') {
-                continue
-            }
+        try {
+            $result = Invoke-WebRequest `
+                -Uri $url `
+                -Method GET `
+                -Headers $headers `
+                -UseBasicParsing `
+                -ErrorAction Stop
 
-            $appId = $Matches[1]
-
-            $apiUrl = "$baseUrl/apexprod_ws/_/db-api/stable/apex/workspaces/$workspace/applications/$appId"
-            
-            Write-Host "Deploying Application ID: $appId"
-            Write-Host "Source file: $($file.Name)"
-
-            try {
-                $response = Invoke-WebRequest `
-                    -Uri $apiUrl `
-                    -Method PUT `
-                    -Headers $headers `
-                    -ContentType "application/sql" `
-                    -InFile $file.FullName `
-                    -UseBasicParsing `
-                    -ErrorAction Stop
-
-                Write-Host "Application $appId deployed. HTTP Status: $([int]$response.StatusCode)"
-            }
-            catch {
-                Write-Host "Deployment failed for Application ID: $appId"
-                Write-Host $_.Exception.Message
-                throw
-            }
+            Write-Host "HTTP Status: $([int]$result.StatusCode)"
+            Write-Host "API authentication successful."
+            Write-Host $result.Content
         }
-
-        Write-Host "All APEX application deployments completed."
-      displayName: Deploy APEX Applications
+        catch {
+            if ($_.Exception.Response) {
+                Write-Host "HTTP Status: $([int]$_.Exception.Response.StatusCode)"
+            }
+            Write-Host "API authentication test failed."
+            throw
+        }
+      displayName: Test ORDS API Authentication
       env:
         APEX_HOME_URL: $(APEX_HOME_URL)
         APEX_USERNAME: $(APEX_USERNAME)
         APEX_PASSWORD: $(APEX_PASSWORD)
-        APEX_WORKSPACE: $(APEX_WORKSPACE)
